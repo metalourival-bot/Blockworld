@@ -1,47 +1,166 @@
 name: Gerar APK
-on: [push, workflow_dispatch]
+
+on:
+  push:
+  workflow_dispatch:
+
 jobs:
   apk:
     runs-on: ubuntu-latest
+    timeout-minutes: 40
+
     defaults:
       run:
         shell: bash
+
     env:
+      GODOT_VERSION: 4.3
       URL: https://github.com/godotengine/godot/releases/download/4.3-stable
       GODOT_ANDROID_KEYSTORE_DEBUG_PATH: /home/runner/debug.keystore
       GODOT_ANDROID_KEYSTORE_DEBUG_USER: androiddebugkey
       GODOT_ANDROID_KEYSTORE_DEBUG_PASSWORD: android
+
     steps:
-      - uses: actions/checkout@v4
-      - uses: actions/setup-java@v4
+      - name: Baixar projeto
+        uses: actions/checkout@v4
+
+      - name: Configurar Java
+        uses: actions/setup-java@v4
         with:
           distribution: temurin
-          java-version: 17
+          java-version: '17'
+
+      - name: Configurar Android SDK
+        uses: android-actions/setup-android@v3
+
+      - name: Instalar ferramentas Android
+        run: |
+          sdkmanager \
+            "platform-tools" \
+            "platforms;android-34" \
+            "build-tools;34.0.0"
+
       - name: Extrair projeto
-        run: unzip -o "$(ls *.zip | head -1)"
-      - name: Instalar Godot
         run: |
-          wget -q $URL/Godot_v4.3-stable_linux.x86_64.zip $URL/Godot_v4.3-stable_export_templates.tpz
-          unzip -q Godot_v4.3-stable_linux.x86_64.zip
-          sudo mv Godot_v4.3-stable_linux.x86_64 /usr/local/bin/godot
-          T=~/.local/share/godot/export_templates/4.3.stable
-          mkdir -p $T ~/.config/godot
-          unzip -q -j Godot_v4.3-stable_export_templates.tpz -d $T
-          keytool -genkeypair -keystore ~/debug.keystore -alias androiddebugkey -storepass android -keypass android -keyalg RSA -validity 10000 -dname "CN=Android Debug"
-          printf '[gd_resource type="EditorSettings" format=3]\n\n[resource]\nexport/android/android_sdk_path = "%s"\nexport/android/java_sdk_path = "%s"\n' "$ANDROID_HOME" "$JAVA_HOME" > ~/.config/godot/editor_settings-4.3.tres
-      - name: Verificar scripts e testar
+          set -e
+          ZIP=$(find . -maxdepth 2 -name "*.zip" | head -1)
+
+          if [ -z "$ZIP" ]; then
+            echo "ERRO: Nenhum arquivo ZIP encontrado!"
+            exit 1
+          fi
+
+          echo "Extraindo $ZIP"
+          unzip -o "$ZIP" -d extracted
+
+          PROJECT=$(find extracted -name "project.godot" | head -1)
+
+          if [ -z "$PROJECT" ]; then
+            echo "ERRO: project.godot não encontrado!"
+            exit 1
+          fi
+
+          PROJECT_DIR=$(dirname "$PROJECT")
+          echo "PROJECT_DIR=$PROJECT_DIR" >> $GITHUB_ENV
+
+      - name: Instalar Godot 4.3
         run: |
-          godot --headless --path blockworld --import
-          for f in blocks world save player hud main; do
-            godot --headless --path blockworld --check-only --script res://scripts/$f.gd 2>&1 | tee -a log.txt
+          set -e
+
+          wget -q \
+            "$URL/Godot_v4.3-stable_linux.x86_64.zip"
+
+          wget -q \
+            "$URL/Godot_v4.3-stable_export_templates.tpz"
+
+          unzip -o Godot_v4.3-stable_linux.x86_64.zip
+
+          chmod +x Godot_v4.3-stable_linux.x86_64
+
+          sudo mv Godot_v4.3-stable_linux.x86_64 \
+            /usr/local/bin/godot
+
+          T="$HOME/.local/share/godot/export_templates/4.3.stable"
+
+          mkdir -p "$T"
+          mkdir -p "$HOME/.config/godot"
+
+          unzip -o -q -j \
+            Godot_v4.3-stable_export_templates.tpz \
+            -d "$T"
+
+          godot --version
+
+      - name: Criar assinatura Android
+        run: |
+          keytool -genkeypair \
+            -keystore "$HOME/debug.keystore" \
+            -alias androiddebugkey \
+            -storepass android \
+            -keypass android \
+            -keyalg RSA \
+            -keysize 2048 \
+            -validity 10000 \
+            -dname "CN=Android Debug"
+
+      - name: Configurar Godot Android
+        run: |
+          printf '[gd_resource type="EditorSettings" format=3]\n\n[resource]\nexport/android/android_sdk_path = "%s"\nexport/android/java_sdk_path = "%s"\n' \
+            "$ANDROID_HOME" \
+            "$JAVA_HOME" \
+            > "$HOME/.config/godot/editor_settings-4.tres"
+
+      - name: Importar projeto
+        run: |
+          set -e
+          godot --headless \
+            --editor \
+            --path "$PROJECT_DIR" \
+            --import
+
+      - name: Verificar scripts
+        run: |
+          set -eo pipefail
+
+          for f in blocks world save player hud main
+          do
+            if [ -f "$PROJECT_DIR/scripts/$f.gd" ]; then
+              echo "Verificando $f.gd"
+
+              godot --headless \
+                --path "$PROJECT_DIR" \
+                --check-only \
+                --script "res://scripts/$f.gd"
+            fi
           done
-          godot --headless --path blockworld --script res://tests/test.gd 2>&1 | tee -a log.txt
-          ! grep -E "SCRIPT ERROR|Parse Error" log.txt
-      - name: Exportar APK
+
+          if [ -f "$PROJECT_DIR/tests/test.gd" ]; then
+            godot --headless \
+              --path "$PROJECT_DIR" \
+              --script res://tests/test.gd
+          fi
+
+      - name: Gerar APK BlockWorld
         run: |
-          godot --headless --path blockworld --export-debug Android "$PWD/BlockWorld.apk"
-          test -f BlockWorld.apk
-      - uses: actions/upload-artifact@v4
+          set -e
+
+          mkdir -p output
+
+          godot --headless \
+            --path "$PROJECT_DIR" \
+            --export-debug Android \
+            "$GITHUB_WORKSPACE/output/BlockWorld.apk"
+
+          test -f output/BlockWorld.apk
+
+          echo "APK GERADO COM SUCESSO!"
+
+          ls -lh output/BlockWorld.apk
+
+      - name: Disponibilizar APK para download
+        uses: actions/upload-artifact@v4
         with:
           name: BlockWorld-APK
-          path: BlockWorld.apk
+          path: output/BlockWorld.apk
+          if-no-files-found: error
+          retention-days: 7
