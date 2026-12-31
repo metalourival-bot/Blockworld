@@ -36,4 +36,16 @@ jobs:
           echo "$ANDROID_HOME/platform-tools" >> "$GITHUB_PATH"
           yes | "$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager" --licenses > /dev/null || true
 
-      - nam
+      - name: Instalar ferramentas Android
+        run: |
+          sdkmanager \
+            "platform-tools" \
+            "platforms;android-34" \
+            "build-tools;34.0.0"
+
+      - name: Extrair projeto
+        run: |
+          set -e
+          ZIP=$(find . -maxdepth 2 -name "*.zip" | head -1)
+
+          if [ -z "$Z
